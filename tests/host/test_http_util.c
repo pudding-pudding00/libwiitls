@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include <wiitls/http.h>
+#include <wiitls/wiitls.h>
 
 #include "check.h"
 
@@ -196,6 +197,18 @@ static void test_multipart_streaming(void) {
     CHECK_EQ_INT(wtls_http_multipart_init(&mp, &bad, 1), WTLS_ERR_ARG);
 }
 
+/* The boundary is random per call: data that carries a known boundary cannot end its part and add fields. */
+static void test_multipart_boundary_random(void) {
+    wtls_http_multipart_part part = {.name = "f", .data = "x", .data_len = 1};
+    wtls_http_multipart a, b;
+    CHECK_EQ_INT(wtls_http_multipart_init(&a, &part, 1), WTLS_OK);
+    CHECK_EQ_INT(wtls_http_multipart_init(&b, &part, 1), WTLS_OK);
+    CHECK_EQ_INT((int)strlen(a.boundary), 39);
+    CHECK(strncmp(a.boundary, "wiitls-", 7) == 0);
+    CHECK(strcmp(a.boundary, b.boundary) != 0);
+    CHECK(strstr(wtls_http_multipart_content_type(&a), a.boundary) != NULL);
+}
+
 static void test_format_range(void) {
     char buf[64];
     CHECK_EQ_INT(wtls_http_format_range(1024, 0, false, buf, sizeof buf), WTLS_OK);
@@ -259,9 +272,18 @@ int main(void) {
     RUN(test_content_range_ok);
     RUN(test_content_range_bad);
     RUN(test_form_encode);
+    {
+        /* the random boundary needs the library's random source */
+        wtls_http_multipart_part part = {.name = "f", .data = "x", .data_len = 1};
+        wtls_http_multipart mp;
+        CHECK_EQ_INT(wtls_http_multipart_init(&mp, &part, 1), WTLS_ERR_STATE);
+    }
+    CHECK_EQ_INT(wtls_init(), WTLS_OK);
     RUN(test_multipart_streaming);
+    RUN(test_multipart_boundary_random);
     RUN(test_format_range);
     RUN(test_basic_auth);
     RUN(test_bearer_auth);
+    wtls_shutdown();
     return CHECK_DONE();
 }
