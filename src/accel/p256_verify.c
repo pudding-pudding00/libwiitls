@@ -570,6 +570,11 @@ psa_status_t wtls_p256_verify(const uint8_t *pub, const uint8_t *hash,
     fe e;
     if (hash_len >= 32) {
         fe_from_be(e, hash);
+        /* mul_mod wants e in [0, n): an unreduced e near 2^256 can lose a carry of 2^256 in its doublings. One
+         * subtraction is enough, e < 2^256 < 2n. */
+        if (fe_cmp(e, k_p256_n) >= 0) {
+            sc_sub_raw(e, e, k_p256_n);
+        }
     } else {
         /* e = e*256 + hash[i], one byte at a time; the top word cannot
          * overflow because e < 2^248 for hash_len < 32. */
