@@ -6,6 +6,42 @@ follows [Semantic Versioning](https://semver.org/) from 1.0.0 on.
 
 ## [Unreleased]
 
+## [1.1.2] - 2026-11-30
+
+### Security
+
+- **A response over plain `http://` could replace a Secure cookie:** the cookie jar refused only a new cookie
+  marked Secure from an insecure connection. A `Set-Cookie` of the same name without `Secure` replaced the Secure
+  one, and the value was then sent to `https://` too (session fixation by anyone on the network path). Following
+  RFC 6265bis 5.7, an insecure response can no longer set, shadow or delete a cookie whose Secure twin is in the jar.
+- **Multipart uploads used one fixed boundary:** part data that contained it (an uploaded file) could end its part
+  early and add form fields of its own. `wtls_http_multipart_init()` now draws a random 128-bit boundary for every
+  call; it therefore needs `wtls_init()` first and returns `WTLS_ERR_STATE` before it.
+
+### Fixed
+
+- **WebSocket control frames could land inside a data frame:** an automatic Ping (`ping_interval_ms`), the Pong for
+  a Ping, or `wtls_ws_ping()` were written while a message was only partly sent (a full send buffer). The peer saw a
+  broken frame; over `wss://` the pending TLS record of the message was also counted as the control frame and its
+  bytes were sent twice. Control frames now wait for the frame's last byte.
+- **HTTPS through a proxy poisoned the DNS cache:** a CONNECT or SOCKS5 tunnel stored the target host with the
+  address 0.0.0.0 for five minutes, so later direct requests to it went to 0.0.0.0 first (the local machine on
+  Linux; the asynchronous `http://` path failed with `WTLS_ERR_CONNECT`). An IP address as the target of a tunnel
+  always failed the certificate check. Affects 1.0.0 to 1.1.1.
+- **The P-256 accelerator rejected some valid signatures:** a hash whose leftmost 256 bits are not below the group
+  order (about one in 2^32) was not reduced before the scalar multiply, which then lost a carry for some values of
+  `s`. Mbed TLS without `WTLS_ACCEL_P256` accepted those signatures. Affects 1.0.0 to 1.1.1.
+- **DNS retries:** a new lookup takes back an abandoned one of the same host only if that one started less than
+  2 s ago (or no slot is free), and then the youngest: a lookup that hangs no longer holds every retry.
+  `wtls_http_start()` requests give their lookup up as soon as `dns_timeout_ms` passes or the request fails, not
+  only when the response is closed.
+- **Cookie bombs:** the `Cookie` field is capped at 8 KiB, so many large cookies (for instance set with `Domain=` by
+  a sibling subdomain) no longer make every request to the host fail with `WTLS_ERR_ARG`.
+- **curl shim:** `CURLOPT_MAXREDIRS` 0 refuses redirects (`CURLE_TOO_MANY_REDIRECTS`) as in libcurl instead of
+  following up to the default limit, and `CURLOPT_TIMEOUT_MS` bounds the whole transfer instead of each wait.
+- **HPACK:** dropping the header block of a stream nobody waits for no longer computes pointers from unset offsets
+  (undefined behaviour without a visible effect).
+
 ## [1.1.1] - 2026-11-28
 
 ### Fixed
@@ -244,7 +280,8 @@ zlib 1.3.1.
 - HTTP/2: following a redirect no longer leaks the previous response's header
   buffer.
 
-[Unreleased]: https://github.com/pudding-pudding00/libwiitls/compare/v1.1.1...HEAD
+[Unreleased]: https://github.com/pudding-pudding00/libwiitls/compare/v1.1.2...HEAD
+[1.1.2]: https://github.com/pudding-pudding00/libwiitls/compare/v1.1.1...v1.1.2
 [1.1.1]: https://github.com/pudding-pudding00/libwiitls/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/pudding-pudding00/libwiitls/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/pudding-pudding00/libwiitls/compare/v1.0.0...v1.0.1
