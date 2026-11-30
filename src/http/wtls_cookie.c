@@ -6,6 +6,7 @@
 #include "wtls_mem.h"
 
 #define COOKIE_MAX_BYTES 4096u /* name + value */
+#define COOKIE_HEADER_MAX 8192u /* the Cookie field value: half of WTLS_HTTP_MAX_HEAD */
 #define DEFAULT_MAX 64u
 #define PATH_MAX_LEN 1024u
 #define DOMAIN_MAX_LEN 255u
@@ -283,6 +284,15 @@ int wtls_cookie_jar_set(wtls_cookie_jar *jar, const char *set_cookie, const char
     }
     if (attr_path[0]) strcpy(c.path, attr_path);
     else default_path(request_path, c.path);
+    if (!secure_conn) { /* RFC 6265bis 5.7: an insecure response must not shadow or replace a Secure cookie */
+        for (size_t i = 0; i < jar->n; i++) {
+            const cookie *o = &jar->c[i];
+            if (o->secure && strlen(o->name) == nl && memcmp(o->name, name, nl) == 0 &&
+                (domain_match(o->domain, c.domain) || domain_match(c.domain, o->domain)) &&
+                path_match(c.path, o->path))
+                return WTLS_ERR_ARG;
+        }
+    }
     if (have_maxage) c.expires = delete_now ? 1 : max_age_expiry;
     else if (expires_attr) c.expires = expires_attr;
     bool expired = c.expires && c.expires <= now;
@@ -358,6 +368,19 @@ char *wtls_cookie_jar_header(wtls_cookie_jar *jar, const char *host, const char 
         }
         idx[b] = k;
     }
+    /* The field stays below COOKIE_HEADER_MAX, so cookies cannot push the request head over its limit: the ones that
+     * no longer fit (shorter paths, newer ones) are left out. */
+    size_t keep = 0, used = 0;
+    for (size_t a = 0; a < n; a++) {
+        const cookie *c = &jar->c[idx[a]];
+        size_t need = (keep ? 2u : 0u) + strlen(c->name) + 1u + strlen(c->value);
+        if (used + need > COOKIE_HEADER_MAX) continue;
+        idx[keep++] = idx[a];
+        used += need;
+    }
+    n = keep;
+    if (!n) return NULL;
+    total = used;
     char *out = wtls_malloc(total + 1);
     if (!out) return NULL;
     size_t o = 0;
