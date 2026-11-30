@@ -562,7 +562,10 @@ first lookup that misses the cache and kept for the life of the program, since a
 libogc thread cannot be detached. Lookups go through it one after another (the
 IOS resolver is not reentrant anyway): a name that hangs in IOS holds up the
 names queued behind it, but every caller still gets its own `dns_timeout_ms` or
-abort.
+abort. A lookup that was given up (timeout, abort, a failed connect) keeps
+running and holds one of four lookup slots until the resolver answers; a retry
+to the same host within 2 s waits for that lookup instead of starting another,
+and so does one that finds every slot busy.
 
 ## 8. Your own server / self-signed certificates
 
