@@ -211,7 +211,7 @@ static void prof_handshake_step(wtls_conn *c, int *r_out) {
 }
 
 static int start_tls_handshake(wtls_conn *c) {
-    if (!c->ip_literal) wtls_dns_commit(c->host, c->ipv4_be, wtls_plat_now_ms());
+    if (!c->ip_literal && !c->tunneled) wtls_dns_commit(c->host, c->ipv4_be, wtls_plat_now_ms());
     uint64_t p1 = wtls_plat_now_us();
     wtls_prof_last.connect_us = p1 - c->connect_t0_us;
     wtls_prof_last.connect_wait_us = wtls_plat_poll_wait_us - c->connect_w0_us;
@@ -433,6 +433,7 @@ static wtls_status conn_init_tls(wtls_conn **out, const char *host, uint16_t por
         }
     }
     c->ip_literal = wtls_plat_parse_ipv4(name, &c->addrs[0]);
+    if (c->ip_literal) c->ipv4_be = c->addrs[0]; /* the iPAddress SAN check needs it also without a TCP stage */
     if (resolve_dns) {
         if (c->ip_literal) {
             c->n_addrs = 1;
@@ -594,10 +595,10 @@ wtls_status wtls_connect_on_fd(wtls_conn **out, int fd, const char *host, uint16
         return st;
     }
     c->fd = fd;
+    c->tunneled = true; /* the socket's address is the proxy's: nothing for the DNS cache */
     c->connect_t0_us = wtls_plat_now_us();
     c->connect_w0_us = wtls_plat_poll_wait_us;
     start_tls_handshake(c);
-    /* Do not touch DNS cache for tunnelled hostnames. */
     return conn_drive(out, c, wtls_connect_step(c));
 }
 
