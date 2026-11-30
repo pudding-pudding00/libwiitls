@@ -51,7 +51,8 @@ struct wtls_conn {
     uint32_t lookups_before; /* wtls_castore_lookups before the handshake */
     uint32_t handshake_ms;
     bool ip_literal;
-    uint32_t ipv4_be;
+    bool tunneled;           /* wtls_connect_on_fd: the socket goes to a proxy, not to the host's address */
+    uint32_t ipv4_be;        /* the address connected to (the literal itself for IP hosts) */
     bool no_resumption;
     const wtls_client_cred *cred; /* NULL, or held for the connection's lifetime */
     uint8_t spki_pins[WTLS_PINS_TOTAL][WTLS_SPKI_SHA256_LEN];

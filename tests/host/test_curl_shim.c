@@ -192,6 +192,21 @@ static void test_curl_userpwd_and_info(void) {
     CHECK_EQ_INT(curl_easy_getinfo(c, CURLINFO_REDIRECT_COUNT, &redirects), CURLE_OK);
     CHECK_EQ_INT(redirects, 2);
     CHECK(strcmp(body.data, "done") == 0);
+    /* MAXREDIRS 0 refuses the first redirect, as libcurl does */
+    body.len = 0;
+    curl_easy_setopt(c, CURLOPT_MAXREDIRS, 0L);
+    CHECK_EQ_INT(curl_easy_perform(c), CURLE_TOO_MANY_REDIRECTS);
+    long code = 0;
+    CHECK_EQ_INT(curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code), CURLE_OK);
+    CHECK_EQ_INT(code, 302);
+    CHECK_EQ_INT((int)body.len, 0);
+    /* TIMEOUT_MS bounds the whole transfer, the body included */
+    https_url(url, sizeof url, "/slowbody?ms=2000");
+    curl_easy_setopt(c, CURLOPT_URL, url);
+    curl_easy_setopt(c, CURLOPT_TIMEOUT_MS, 400L);
+    uint64_t t0 = wtls_plat_now_ms();
+    CHECK_EQ_INT(curl_easy_perform(c), CURLE_OPERATION_TIMEDOUT);
+    CHECK(wtls_plat_now_ms() - t0 < 1500);
     curl_easy_cleanup(c);
 }
 

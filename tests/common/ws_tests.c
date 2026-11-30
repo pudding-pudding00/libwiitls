@@ -245,6 +245,41 @@ static void test_ws_nonblocking_recv_want_read(void) {
     wtls_ws_close(ws, 1000, NULL);
 }
 
+#if !defined(GEKKO)
+/* A Ping asked for while a data frame is half sent must wait for the frame's last byte: between its bytes it would
+ * corrupt the stream, and over TLS the pending record of the data would be counted as the Ping. The send hook makes
+ * the full send buffer happen in the middle of the frame. */
+static void test_ws_ping_waits_for_half_sent_frame(void) {
+    static uint8_t msg[20000];
+    for (size_t i = 0; i < sizeof msg; i++) msg[i] = (uint8_t)(i * 7 + 3);
+    for (int secure = 1; secure >= 0; secure--) {
+        wtls_ws *ws = open_ws(secure != 0, "/ws");
+        if (!ws) continue;
+        CHECK_EQ_INT(wtls_ws_set_nonblocking(ws, true), WTLS_OK);
+        wtls_plat_test_send_block_after = 500;
+        CHECK_EQ_INT(wtls_ws_send(ws, WTLS_WS_BINARY, msg, sizeof msg), WTLS_WANT_WRITE);
+        wtls_plat_test_send_block_after = -1;
+        CHECK_EQ_INT(wtls_ws_ping(ws, "p", 1), WTLS_OK); /* queued behind the frame */
+        int k = WTLS_WANT_WRITE;
+        for (int i = 0; i < 200 && k == WTLS_WANT_WRITE; i++) {
+            wtls_plat_poll(wtls_ws_get_fd(ws), false, true, 20);
+            k = wtls_ws_send(ws, WTLS_WS_BINARY, msg, sizeof msg);
+        }
+        CHECK_EQ_INT(k, (int)sizeof msg);
+        static uint8_t back[sizeof msg + 1];
+        int t = 0, n = WTLS_WANT_READ;
+        for (int i = 0; i < 200 && n == WTLS_WANT_READ; i++) {
+            if (!wtls_ws_pending(ws)) wtls_plat_poll(wtls_ws_get_fd(ws), true, false, 20);
+            n = wtls_ws_recv(ws, &t, back, sizeof back);
+        }
+        CHECK_EQ_INT(n, (int)sizeof msg); /* the server got an intact frame and echoed it */
+        CHECK_EQ_INT(t, WTLS_WS_BINARY);
+        if (n == (int)sizeof msg) CHECK_MEM(back, msg, sizeof msg);
+        wtls_ws_close(ws, 1000, NULL);
+    }
+}
+#endif
+
 static void test_ws_recv_timeout_keeps_connection(void) {
     wtls_options tls = {0};
     tls.io_timeout_ms = 300;
@@ -310,6 +345,9 @@ void wtls_suite_ws(void) {
     RUN(test_ws_early_bytes_delivered_wss);
     RUN(test_ws_early_bytes_delivered_plain);
     RUN(test_ws_nonblocking_recv_want_read);
+#if !defined(GEKKO)
+    RUN(test_ws_ping_waits_for_half_sent_frame);
+#endif
     RUN(test_ws_recv_timeout_keeps_connection);
     RUN(test_ws_close_handshake_is_prompt);
     RUN(test_ws_bad_arguments);

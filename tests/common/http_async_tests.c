@@ -620,6 +620,33 @@ static void test_async_start_returns_during_dns(void) {
     wtls_dns_clear();
 }
 
+/* A request whose lookup ran past dns_timeout_ms gives the lookup up at once, even while the application keeps the
+ * failed response: the next request to the host takes the lookup back instead of another of the four slots, so the
+ * fifth one in a row still times out on its own instead of failing with WTLS_ERR_DNS. */
+static void test_async_dns_timeout_gives_the_lookup_up(void) {
+    if (wtls_plat_resolve(g_env.server_host, &s_dns_ip) != WTLS_OK) return;
+    wtls_http_pool_flush();
+    wtls_dns_clear();
+    wtls_dns_set_resolver_all(slow_dns);
+    wtls_options tls = {0};
+    tls.dns_timeout_ms = 30;
+    wtls_http_request req = {0};
+    char url[64];
+    snprintf(url, sizeof url, "http://localhost:%u/hello", (unsigned)P_HTTP_PLAIN);
+    req.url = url;
+    req.tls = &tls;
+    wtls_http_response *rs[WTLS_DNS_JOBS + 1] = {NULL};
+    for (size_t i = 0; i < WTLS_DNS_JOBS + 1; i++) {
+        int st = WTLS_OK;
+        rs[i] = begin(&req, &st);
+        CHECK_EQ_INT(st, WTLS_ERR_TIMEOUT);
+    }
+    for (size_t i = 0; i < WTLS_DNS_JOBS + 1; i++) wtls_http_close(rs[i]);
+    wtls_plat_sleep_ms(600); /* the one lookup they shared ends */
+    wtls_dns_set_resolver_all(NULL);
+    wtls_dns_clear();
+}
+
 /* ---- arguments ------------------------------------------------------------------------ */
 
 static void test_async_unsupported_and_bad_arguments(void) {
@@ -1110,6 +1137,7 @@ void wtls_suite_http_async(void) {
     RUN(test_async_timeouts);
     RUN(test_async_retry_with_backoff_does_not_block);
     RUN(test_async_start_returns_during_dns);
+    RUN(test_async_dns_timeout_gives_the_lookup_up);
     RUN(test_async_unsupported_and_bad_arguments);
 #if WTLS_HTTP2
     RUN(test_async_h2_get_and_bodies);

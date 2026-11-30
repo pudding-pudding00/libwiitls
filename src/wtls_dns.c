@@ -141,6 +141,7 @@ enum { JOB_FREE = 0, JOB_RUNNING, JOB_DONE, JOB_ABANDONED };
 typedef struct {
     int state;
     uint32_t gen;
+    uint64_t started_ms; /* now_ms of the wtls_dns_lookup_begin() that started it */
     char host[HOST_MAX];
     uint32_t addrs[WTLS_DNS_MAX_ADDRS];
     size_t count;
@@ -191,27 +192,30 @@ int wtls_dns_lookup_begin(const char *host, int *job, uint32_t addrs[WTLS_DNS_MA
     }
     wtls_plat_async_lock();
     /* A retry after giving up on this host (an error, a timeout) takes its lookup back rather than starting another:
-     * otherwise every retry would hold one more slot until the resolver answers. */
+     * otherwise every retry would hold one more slot until the resolver answers. Only a recent one, though: a lookup
+     * that has run for WTLS_DNS_ADOPT_MS may hang (a lost packet, a network that was down), and a fresh one may
+     * answer at once. With no free slot left the youngest is taken back whatever its age. */
+    int adopt = -1, slot = -1;
     for (int i = 0; i < WTLS_DNS_JOBS; i++) {
-        dns_job *j = &s_jobs[i];
-        if (j->state == JOB_ABANDONED && j->gen == s_gen && strcmp(j->host, key) == 0) {
-            j->state = JOB_RUNNING;
-            wtls_plat_async_unlock();
-            *job = i;
-            return WTLS_WANT_READ;
-        }
+        const dns_job *j = &s_jobs[i];
+        if (j->state == JOB_FREE && slot < 0) slot = i;
+        if (j->state == JOB_ABANDONED && j->gen == s_gen && strcmp(j->host, key) == 0 &&
+            (adopt < 0 || j->started_ms > s_jobs[adopt].started_ms))
+            adopt = i;
     }
-    int slot = -1;
-    for (int i = 0; i < WTLS_DNS_JOBS; i++)
-        if (s_jobs[i].state == JOB_FREE) {
-            slot = i;
-            break;
-        }
+    uint64_t age = adopt >= 0 && now_ms > s_jobs[adopt].started_ms ? now_ms - s_jobs[adopt].started_ms : 0;
+    if (adopt >= 0 && (slot < 0 || age < WTLS_DNS_ADOPT_MS)) {
+        s_jobs[adopt].state = JOB_RUNNING;
+        wtls_plat_async_unlock();
+        *job = adopt;
+        return WTLS_WANT_READ;
+    }
     if (slot >= 0) {
         dns_job *j = &s_jobs[slot];
         memset(j, 0, sizeof *j);
         j->state = JOB_RUNNING;
         j->gen = s_gen;
+        j->started_ms = now_ms;
         memcpy(j->host, key, strlen(key) + 1);
     }
     wtls_plat_async_unlock();

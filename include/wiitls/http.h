@@ -361,10 +361,13 @@ typedef struct {
 
 /**
  * Initialises @p mp over @p parts[0..n_parts). Populates @p mp->ct_header with
- * the "multipart/form-data; boundary=..." Content-Type value. @p parts and its
- * pointed-to buffers must stay valid while wtls_http_open() streams the body.
+ * the "multipart/form-data; boundary=..." Content-Type value. The boundary is
+ * random (128 bits) for every call, so part data cannot end its part early.
+ * @p parts and its pointed-to buffers must stay valid while wtls_http_open()
+ * streams the body.
  *
- * @return WTLS_OK or WTLS_ERR_ARG.
+ * @return WTLS_OK, WTLS_ERR_ARG, or WTLS_ERR_STATE (wtls_init() has not
+ *         succeeded: there is no random source yet).
  */
 wtls_status wtls_http_multipart_init(wtls_http_multipart *mp,
                                      const wtls_http_multipart_part *parts, size_t n_parts);

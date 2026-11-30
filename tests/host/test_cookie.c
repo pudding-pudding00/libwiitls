@@ -1,4 +1,5 @@
 /* Unit tests for the cookie jar (RFC 6265 behaviour, explicit clock). */
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -136,6 +137,41 @@ static void test_cookie_order_and_limit(void) {
     wtls_cookie_jar_free(j);
 }
 
+/* RFC 6265bis 5.7: a response over plain http cannot replace, shadow or delete a Secure cookie of the same name. */
+static void test_cookie_insecure_cannot_replace_secure(void) {
+    wtls_cookie_jar *j = wtls_cookie_jar_new(0);
+    CHECK_EQ_INT(wtls_cookie_jar_set(j, "session=good; Secure", "shop.example", "/", true, T0), WTLS_OK);
+    CHECK_EQ_INT(wtls_cookie_jar_set(j, "session=evil; Path=/", "shop.example", "/", false, T0), WTLS_ERR_ARG);
+    CHECK_EQ_INT(wtls_cookie_jar_set(j, "session=evil; Path=/cart", "shop.example", "/", false, T0), WTLS_ERR_ARG);
+    CHECK_EQ_INT(wtls_cookie_jar_set(j, "session=evil; Domain=shop.example", "www.shop.example", "/", false, T0),
+                 WTLS_ERR_ARG);
+    CHECK_EQ_INT(wtls_cookie_jar_set(j, "session=; Max-Age=0", "shop.example", "/", false, T0), WTLS_ERR_ARG);
+    CHECK(hdr_is(j, "shop.example", "/cart", true, T0, "session=good"));
+    CHECK_EQ_INT(wtls_cookie_jar_set(j, "other=ok", "shop.example", "/", false, T0), WTLS_OK); /* other names: fine */
+    CHECK_EQ_INT(wtls_cookie_jar_set(j, "session=new; Secure", "shop.example", "/", true, T0), WTLS_OK);
+    CHECK(hdr_is(j, "shop.example", "/", true, T0, "session=new; other=ok"));
+    wtls_cookie_jar_free(j);
+}
+
+/* Many big cookies (e.g. from a sibling subdomain) must not push the request head over its limit: the Cookie field
+ * stays within 8 KiB, longest paths and oldest cookies first. */
+static void test_cookie_header_size_capped(void) {
+    wtls_cookie_jar *j = wtls_cookie_jar_new(0);
+    char big[4096];
+    for (int i = 0; i < 6; i++) {
+        snprintf(big, sizeof big, "c%d=%0*d; Domain=example.com; Max-Age=3600", i, 3990, 0);
+        CHECK_EQ_INT(wtls_cookie_jar_set(j, big, "evil.example.com", "/", false, T0), WTLS_OK);
+    }
+    char *h = hdr(j, "api.example.com", "/", false, T0);
+    CHECK(h != NULL);
+    if (h) {
+        CHECK(strlen(h) <= 8192);
+        CHECK(strncmp(h, "c0=", 3) == 0 && strstr(h, "; c1=") != NULL && strstr(h, "c2=") == NULL);
+    }
+    wtls_free(h);
+    wtls_cookie_jar_free(j);
+}
+
 static void test_cookie_dates(void) {
     CHECK_EQ_INT((long long)wtls_cookie_parse_date("Thu, 01 Jan 1970 00:00:00 GMT"), 0);
     CHECK_EQ_INT((long long)wtls_cookie_parse_date("Wed, 21 Oct 2015 07:28:00 GMT"), 1445412480);
@@ -158,6 +194,8 @@ int main(void) {
     RUN(test_cookie_deletion_and_replace);
     RUN(test_cookie_rejects_garbage);
     RUN(test_cookie_order_and_limit);
+    RUN(test_cookie_insecure_cannot_replace_secure);
+    RUN(test_cookie_header_size_capped);
     RUN(test_cookie_dates);
     return CHECK_DONE();
 }

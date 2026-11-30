@@ -1,6 +1,7 @@
 /* Minimal libcurl-easy compatibility shim over <wiitls/http.h>. */
 #include "curl/curl.h"
 
+#include <limits.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -363,7 +364,6 @@ CURLcode curl_easy_perform(CURL *curl) {
     wtls_options tls = {0};
     tls.insecure_skip_verify = h->insecure;
     if (h->connect_timeout_ms > 0) tls.connect_timeout_ms = (uint32_t)h->connect_timeout_ms;
-    if (h->timeout_ms > 0) tls.io_timeout_ms = (uint32_t)h->timeout_ms;
 
     wtls_http_request req = {0};
     req.url = h->url;
@@ -372,7 +372,8 @@ CURLcode curl_easy_perform(CURL *curl) {
     req.n_headers = n_hdr;
     req.tls = &tls;
     req.no_gzip = h->no_gzip;
-    if (h->timeout_ms > 0) req.header_timeout_ms = (uint32_t)h->timeout_ms;
+    /* CURLOPT_TIMEOUT_MS bounds the whole transfer (connect, request, head and body), like total_timeout_ms */
+    if (h->timeout_ms > 0) req.total_timeout_ms = (uint32_t)h->timeout_ms;
     if (h->custom_method) req.method = h->custom_method;
     else if (h->is_nobody) req.method = "HEAD";
     else if (h->is_post) req.method = "POST";
@@ -392,8 +393,11 @@ CURLcode curl_easy_perform(CURL *curl) {
                            : strlen((const char *)h->postfields);
     }
 
-    if (!h->follow_location) req.max_redirects = -1;
-    else if (h->max_redirs > 0) req.max_redirects = (int)h->max_redirs;
+    /* libcurl: MAXREDIRS 0 refuses every redirect (CURLE_TOO_MANY_REDIRECTS); -1, the default, keeps the
+     * library's own limit. */
+    bool refuse_redirects = h->follow_location && h->max_redirs == 0;
+    if (!h->follow_location || refuse_redirects) req.max_redirects = -1;
+    else if (h->max_redirs > 0) req.max_redirects = h->max_redirs > INT_MAX ? INT_MAX : (int)h->max_redirs;
     else req.max_redirects = 0;
 
     wtls_http_response *res = NULL;
@@ -404,6 +408,13 @@ CURLcode curl_easy_perform(CURL *curl) {
     }
 
     h->response_code = wtls_http_status(res);
+    if (refuse_redirects && wtls_http_get_header(res, "location") &&
+        (h->response_code == 301 || h->response_code == 302 || h->response_code == 303 ||
+         h->response_code == 307 || h->response_code == 308)) {
+        wtls_http_close(res);
+        rc = CURLE_TOO_MANY_REDIRECTS;
+        goto cleanup_hdrs;
+    }
     {
         wtls_http_info info;
         const char *ct = wtls_http_get_header(res, "content-type");

@@ -14,6 +14,7 @@
 #include "check.h"
 #include "env.h"
 #include "plat/plat.h"
+#include "wtls_dns.h"
 
 #define PLAIN_PORT 4430
 #define P_EXPIRED 4434
@@ -2111,6 +2112,24 @@ static void http_proxy_plain_and_connect(void) {
     CHECK_EQ_INT(res.status, 200);
     CHECK(res.body && strcmp(res.body, "hello") == 0);
     wtls_http_result_free(&res);
+    {
+        /* The tunnel's socket goes to the proxy: the target's name must not be cached with an address. */
+        uint32_t a[WTLS_DNS_MAX_ADDRS];
+        size_t n = 0;
+        bool cached = false;
+        if (wtls_dns_lookup_list(g_env.server_host, a, &n, &cached, wtls_plat_now_ms()) == WTLS_OK && cached)
+            CHECK(a[0] != 0);
+    }
+
+    /* 2b. An IP address through the tunnel: its iPAddress SAN is checked against the address itself. */
+    if (strcmp(g_env.server_host, "localhost") == 0) {
+        char ip_url[64];
+        snprintf(ip_url, sizeof ip_url, "https://127.0.0.1:%u/hello", (unsigned)P_HTTP);
+        req.url = ip_url;
+        CHECK_EQ_INT(wtls_http_fetch(&req, 1024, &res), WTLS_OK);
+        CHECK_EQ_INT(res.status, 200);
+        wtls_http_result_free(&res);
+    }
 
     /* 3. Rejected CONNECT (403 from proxy) fails with WTLS_ERR_CONNECT. */
     req.url = url_of("https", 4440, "/hello");

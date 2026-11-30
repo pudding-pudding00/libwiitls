@@ -681,7 +681,11 @@ static int as_step_once(wtls_http_response *r, struct async_state *as) {
     case AS_DNS: {
         int st = wtls_dns_job_poll(as->dns_job, as->addrs, &as->n_addrs);
         if (st == WTLS_WANT_READ) {
-            if (as->dns_deadline_ms && wtls_plat_now_ms() >= as->dns_deadline_ms) return WTLS_ERR_TIMEOUT;
+            if (as->dns_deadline_ms && wtls_plat_now_ms() >= as->dns_deadline_ms) {
+                wtls_dns_job_cancel(as->dns_job); /* given up: a retry to this host can take it back */
+                as->dns_job = -1;
+                return WTLS_ERR_TIMEOUT;
+            }
             return WTLS_WANT_READ;
         }
         as->dns_job = -1;
@@ -801,7 +805,13 @@ wtls_status wtls_http_step(wtls_http_response *r) {
             return WTLS_OK;
         }
     }
-    if (st != WTLS_WANT_READ && st != WTLS_WANT_WRITE) as->failed = st;
+    if (st != WTLS_WANT_READ && st != WTLS_WANT_WRITE) {
+        as->failed = st;
+        if (as->dns_job >= 0) { /* a failed request does not wait for its lookup (total timeout, abort) */
+            wtls_dns_job_cancel(as->dns_job);
+            as->dns_job = -1;
+        }
+    }
     return st;
 }
 

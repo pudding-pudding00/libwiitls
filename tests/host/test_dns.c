@@ -161,6 +161,12 @@ static void async_setup(int ms) {
     slow_calls = 0;
 }
 
+/* Waits up to a second for the resolver hook to have been entered n times (it counts on the lookup threads). */
+static bool wait_calls(int n) {
+    for (int i = 0; i < 1000 && slow_calls < n; i++) nap(1);
+    return slow_calls == n;
+}
+
 /* Polls until the job leaves WANT_READ or a second passed. */
 static int wait_job(int job, uint32_t addrs[WTLS_DNS_MAX_ADDRS], size_t *count) {
     for (int i = 0; i < 1000; i++) {
@@ -285,8 +291,37 @@ static void test_dns_async_retry_adopts_abandoned_lookup(void) {
     wtls_dns_clear();
     CHECK_EQ_INT(wtls_dns_lookup_begin("reset.test", &job, a, &n, &cached, 0), WTLS_WANT_READ);
     CHECK_EQ_INT(wait_job(job, a, &n), WTLS_OK);
-    CHECK_EQ_INT(slow_calls, 3);
+    CHECK(wait_calls(3)); /* the old lookup's thread may start late */
     nap(200); /* let the abandoned one finish before the next test */
+}
+
+/* An abandoned lookup that has run for WTLS_DNS_ADOPT_MS may hang: a retry with a free slot starts a fresh one. Once
+ * no slot is left the youngest abandoned lookup of the host is taken back, whatever its age. */
+static void test_dns_async_stale_abandoned_lookup_not_adopted(void) {
+    if (!have_threads()) {
+        SKIP("no helper threads on this platform");
+        return;
+    }
+    async_setup(300);
+    uint32_t a[WTLS_DNS_MAX_ADDRS];
+    size_t n = 0;
+    bool cached;
+    int old_job = -1, young_job = -1, other[2] = {-1, -1}, job = -1;
+    CHECK_EQ_INT(wtls_dns_lookup_begin("stale.test", &old_job, a, &n, &cached, 0), WTLS_WANT_READ);
+    wtls_dns_job_cancel(old_job);
+    CHECK_EQ_INT(wtls_dns_lookup_begin("stale.test", &young_job, a, &n, &cached, WTLS_DNS_ADOPT_MS),
+                 WTLS_WANT_READ);
+    CHECK(young_job >= 0 && young_job != old_job); /* a new lookup, not the one that may hang */
+    CHECK(wait_calls(2));
+    wtls_dns_job_cancel(young_job);
+    CHECK_EQ_INT(wtls_dns_lookup_begin("other1.test", &other[0], a, &n, &cached, WTLS_DNS_ADOPT_MS), WTLS_WANT_READ);
+    CHECK_EQ_INT(wtls_dns_lookup_begin("other2.test", &other[1], a, &n, &cached, WTLS_DNS_ADOPT_MS), WTLS_WANT_READ);
+    CHECK_EQ_INT(wtls_dns_lookup_begin("stale.test", &job, a, &n, &cached, 10u * WTLS_DNS_ADOPT_MS), WTLS_WANT_READ);
+    CHECK_EQ_INT(job, young_job); /* table full: the youngest is taken back */
+    wtls_dns_job_cancel(job);
+    wtls_dns_job_cancel(other[0]);
+    wtls_dns_job_cancel(other[1]);
+    nap(450); /* let all of them finish before the next test */
 }
 
 static void test_dns_async_result_dropped_after_net_reset(void) {
@@ -329,6 +364,7 @@ int main(void) {
     RUN(test_dns_async_failure_and_not_cached);
     RUN(test_dns_async_cancel_frees_the_slot);
     RUN(test_dns_async_retry_adopts_abandoned_lookup);
+    RUN(test_dns_async_stale_abandoned_lookup_not_adopted);
     RUN(test_dns_async_result_dropped_after_net_reset);
     RUN(test_dns_async_bad_args);
     return CHECK_DONE();

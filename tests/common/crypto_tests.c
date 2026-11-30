@@ -356,6 +356,23 @@ static void test_p256_rfc6979(void) {
     }
 }
 
+/* A hash whose leftmost 256 bits are >= n must be reduced before u1 = e * s^-1 mod n: the scalar multiply assumes
+ * reduced inputs, and for this s (built for it) an unreduced e lost a carry of 2^256. A valid signature, generated
+ * by choosing k and s first and the private key to match. */
+static void test_p256_hash_above_order(void) {
+    uint8_t pub[65], hash[32], sig[64];
+    pub[0] = 0x04;
+    unhex(pub + 1, 32, "bc0badd7f7de157b2688af19d83624a9abc01167e3372b121dc7d327eb3fa25b");
+    unhex(pub + 33, 32, "6e829673c9d366954ce928a5c5ab21fa50a38479c29496f1296cb4c8fa486c4d");
+    unhex(hash, 32, "ffffffffffffff1e64280c74c225494a124931d0f2714a693769a087614dd4a5");
+    unhex(sig, 32, "da01b5aeb2137d99c18c72c117ea43d2584bb04ee846eafb8b66abb31f0b1999");
+    unhex(sig + 32, 32, "e09b00afd200e7904618e958403302a3164ecee4701bd7b2fd4701bfb870d6d1");
+    CHECK_EQ_INT(builtin_p256_verify(pub, hash, 32, sig), 0);
+    CHECK_EQ_INT(wtls_p256_verify(pub, hash, 32, sig), PSA_SUCCESS);
+    sig[63] ^= 1;
+    CHECK_EQ_INT(wtls_p256_verify(pub, hash, 32, sig), PSA_ERROR_INVALID_SIGNATURE);
+}
+
 /* Sign/verify roundtrip through PSA, plus the hook-covered psa_verify_hash
  * path exactly as the X.509/TLS stack calls it. */
 static void test_p256_psa_roundtrip(void) {
@@ -649,6 +666,7 @@ void wtls_suite_crypto(void) {
 #endif
 #if defined(WTLS_ACCEL_P256)
     RUN(test_p256_rfc6979);
+    RUN(test_p256_hash_above_order);
     RUN(test_p256_psa_roundtrip);
     RUN(test_p256_rejects_malformed);
     RUN(test_p256_wrap);

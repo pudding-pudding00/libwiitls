@@ -34,9 +34,9 @@ extern "C" {
 /** Library version components; equal the CMake project version (checked at configure time). */
 #define WTLS_VERSION_MAJOR 1
 #define WTLS_VERSION_MINOR 1
-#define WTLS_VERSION_PATCH 1
+#define WTLS_VERSION_PATCH 2
 /** Library version string; equals the CMake project version (checked at configure time). */
-#define WTLS_VERSION "1.1.1"
+#define WTLS_VERSION "1.1.2"
 
 /** Returns the library version string (equals WTLS_VERSION). */
 const char *wtls_version(void);
@@ -134,9 +134,10 @@ typedef struct {
                                          honour abort_cb and dns_timeout_ms during the lookup */
     uint32_t dns_timeout_ms;        /**< (1.1) 0 => wait as long as the resolver takes (as in 1.0); otherwise a
                                          lookup that is still running after this long fails with
-                                         WTLS_ERR_TIMEOUT (the answer is dropped when it arrives). Such a lookup
-                                         keeps one of 4 lookup slots until the resolver returns; with all of them
-                                         taken, a new lookup fails at once with WTLS_ERR_DNS */
+                                         WTLS_ERR_TIMEOUT. Such a lookup keeps one of 4 lookup slots until the
+                                         resolver returns; a retry to the same host within 2 s (or when no slot is
+                                         free) waits for that lookup instead of starting another. With all slots
+                                         taken by other hosts, a new lookup fails at once with WTLS_ERR_DNS */
 } wtls_options;
 
 /** Facts about an established connection (see wtls_get_info()). */

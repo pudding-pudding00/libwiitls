@@ -75,6 +75,8 @@ struct wtls_ws {
     bool pong_pending;
     uint8_t *tx;
     size_t tx_len, tx_off;
+    bool tx_started; /* the data frame in tx is on its way (also a TLS record of it that is pending): nothing else
+                        may go out before its last byte */
     /* state */
     bool close_sent, close_recv, failed;
     uint16_t close_code;
@@ -115,8 +117,13 @@ static void queue_ctl(wtls_ws *ws, uint8_t opcode, const uint8_t *payload, size_
     ws->out_ctl_off = 0;
 }
 
-/* Writes what is pending in the control slots. WTLS_OK (nothing left) or WTLS_WANT_WRITE / an error. */
+static bool ctl_idle(const wtls_ws *ws) { return ws->out_ctl_len == 0 && !ws->pong_pending; }
+
+/* Writes what is pending in the control slots. WTLS_OK (nothing left) or WTLS_WANT_WRITE / an error. While a data
+ * frame is half sent, control frames wait (WTLS_WANT_WRITE): one between its bytes would corrupt the stream, and
+ * over TLS the pending record of the data would be taken for the control bytes. flush_tx() sends them after it. */
 static int flush_ctl(wtls_ws *ws) {
+    if (ws->tx_started) return ctl_idle(ws) ? WTLS_OK : WTLS_WANT_WRITE;
     for (;;) {
         if (ws->out_ctl_off < ws->out_ctl_len) {
             int k = t_write(ws, ws->out_ctl + ws->out_ctl_off, ws->out_ctl_len - ws->out_ctl_off);
@@ -135,7 +142,12 @@ static int flush_ctl(wtls_ws *ws) {
     }
 }
 
-static bool ctl_idle(const wtls_ws *ws) { return ws->out_ctl_len == 0 && !ws->pong_pending; }
+static void drop_tx(wtls_ws *ws) {
+    wtls_free(ws->tx);
+    ws->tx = NULL;
+    ws->tx_len = ws->tx_off = 0;
+    ws->tx_started = false;
+}
 
 static void queue_close(wtls_ws *ws, uint16_t code, const char *reason) {
     uint8_t p[2 + 123];
@@ -153,13 +165,18 @@ static void queue_close(wtls_ws *ws, uint16_t code, const char *reason) {
     ws->close_sent = true;
 }
 
+/* Puts a Close in place of the control frame that waits, unless one is half out: that one cannot be cut short, and
+ * no Close is sent then. */
+static void close_instead(wtls_ws *ws, uint16_t code) {
+    if (ws->out_ctl_off > 0) return;
+    ws->out_ctl_len = 0;
+    queue_close(ws, code, NULL);
+    (void)flush_ctl(ws); /* best effort; waits while a data frame is half out */
+}
+
 /* Protocol violation: tell the peer and fail the connection. */
 static int fail_ws(wtls_ws *ws, uint16_t code) {
-    if (!ws->close_sent) {
-        ws->out_ctl_len = ws->out_ctl_off = 0; /* a half-sent control frame is abandoned with the connection */
-        queue_close(ws, code, NULL);
-        (void)flush_ctl(ws); /* best effort */
-    }
+    if (!ws->close_sent) close_instead(ws, code);
     ws->failed = true;
     return WTLS_ERR_WS;
 }
@@ -238,11 +255,7 @@ static int handle_control(wtls_ws *ws) {
         }
         ws->close_recv = true;
         ws->close_code = code;
-        if (!ws->close_sent) {
-            ws->out_ctl_len = ws->out_ctl_off = 0;
-            queue_close(ws, code == 1005 ? 0 : code, NULL);
-            (void)flush_ctl(ws);
-        }
+        if (!ws->close_sent) close_instead(ws, code == 1005 ? 0 : code);
         return WTLS_ERR_CLOSED;
     }
     }
@@ -312,6 +325,7 @@ static int pump(wtls_ws *ws) {
 int wtls_ws_recv(wtls_ws *ws, int *type, void *buf, size_t cap) {
     if (!ws || !type || (!buf && cap)) return WTLS_ERR_ARG;
     if (ws->failed) return WTLS_ERR_WS;
+    if (!ctl_idle(ws)) (void)flush_ctl(ws); /* a pong or ping that had to wait for a data frame */
     uint64_t deadline = wtls_plat_now_ms() + ws->io_timeout_ms;
     while (!ws->msg_complete) {
         if (ws->close_recv) return WTLS_ERR_CLOSED;
@@ -336,17 +350,19 @@ int wtls_ws_recv(wtls_ws *ws, int *type, void *buf, size_t cap) {
 
 /* ---- send ------------------------------------------------------------------- */
 
+/* Sends the data frame in tx: queued control frames first if it has not started, the ones that came up meanwhile
+ * right after its last byte (best effort: the frame is what the caller waits for). */
 static int flush_tx(wtls_ws *ws, uint64_t deadline) {
     for (;;) {
-        int r = flush_ctl(ws);
+        int r = ws->tx_started ? WTLS_OK : flush_ctl(ws);
         if (r == WTLS_OK && ws->tx_off < ws->tx_len) {
+            ws->tx_started = true; /* from the first attempt on: a WANT_WRITE may leave a record of it pending */
             int k = t_write(ws, ws->tx + ws->tx_off, ws->tx_len - ws->tx_off);
             if (k > 0) {
                 ws->tx_off += (size_t)k;
                 if (ws->tx_off == ws->tx_len) {
-                    wtls_free(ws->tx);
-                    ws->tx = NULL;
-                    ws->tx_len = ws->tx_off = 0;
+                    drop_tx(ws);
+                    (void)flush_ctl(ws);
                     return WTLS_OK;
                 }
                 continue;
@@ -387,9 +403,8 @@ int wtls_ws_send(wtls_ws *ws, int type, const void *data, size_t len) {
     int r = flush_tx(ws, wtls_plat_now_ms() + ws->io_timeout_ms);
     if (r != WTLS_OK) {
         if (r != WTLS_WANT_WRITE && ws->tx) { /* a failed blocking send abandons the frame: the stream is unusable */
-            wtls_free(ws->tx);
-            ws->tx = NULL;
-            ws->tx_len = ws->tx_off = 0;
+            if (ws->tx_started) ws->failed = true; /* half a frame is out: nothing can follow it */
+            drop_tx(ws);
         }
         return r;
     }
@@ -433,20 +448,26 @@ void wtls_ws_close(wtls_ws *ws, uint16_t code, const char *reason) {
     uint64_t deadline = wtls_plat_now_ms() + CLOSE_WAIT_MS;
     ws->nonblocking = true; /* we wait ourselves, bounded by the deadline */
     ws->abort_cb = NULL;
-    if (!ws->failed && !ws->close_sent && !ws->close_recv) {
-        if (code && !wtls_ws_close_code_valid(code)) code = 1000;
-        if (ws->tx) { /* a half-written data frame: the peer's parser would be confused, just drop the link */
-            wtls_free(ws->tx);
-            ws->tx = NULL;
-        } else {
-            ws->out_ctl_len = ws->out_ctl_off = 0;
-            queue_close(ws, code, reason);
+    /* A half-written data frame: nothing can follow it that the peer's parser would understand, just drop the link
+     * (also a Close that was queued while it went out). An unstarted one is dropped for the Close. */
+    bool mid_frame = ws->tx && ws->tx_started;
+    if (!mid_frame) {
+        drop_tx(ws);
+        if (!ws->failed && !ws->close_sent && !ws->close_recv) {
+            if (code && !wtls_ws_close_code_valid(code)) code = 1000;
+            while (ws->out_ctl_off > 0 && flush_ctl(ws) == WTLS_WANT_WRITE) { /* a control frame half out first */
+                if (t_wait(ws, false, true, deadline) != WTLS_OK) break;
+            }
+            if (ws->out_ctl_off == 0) { /* else it could not be finished: the link is dropped */
+                ws->out_ctl_len = 0;
+                queue_close(ws, code, reason);
+            }
         }
     }
-    while (!ws->failed && ws->close_sent && flush_ctl(ws) == WTLS_WANT_WRITE) {
+    while (!mid_frame && !ws->failed && ws->close_sent && flush_ctl(ws) == WTLS_WANT_WRITE) {
         if (t_wait(ws, false, true, deadline) != WTLS_OK) break;
     }
-    while (!ws->failed && ws->close_sent && !ws->close_recv) { /* the peer's Close ends the closing handshake */
+    while (!mid_frame && !ws->failed && ws->close_sent && !ws->close_recv) { /* the peer's Close ends the handshake */
         int r = pump(ws);
         ws->msg_complete = false;
         ws->msg_len = 0;

@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <psa/crypto.h>
 #include <wiitls/http.h>
 
 /* RFC 3986 §2.3: ALPHA / DIGIT / "-" / "." / "_" / "~". */
@@ -156,12 +157,21 @@ wtls_status wtls_http_multipart_init(wtls_http_multipart *mp,
         if (p->data && p->data_cb) return WTLS_ERR_ARG;
         if (p->data_len && !p->data && !p->data_cb) return WTLS_ERR_ARG;
     }
+    /* A fixed boundary could be planted in a part's data (an uploaded file) to end the part early and add fields of
+     * its own; 128 random bits cannot. psa_generate_random fails until wtls_init() has succeeded. */
+    uint8_t rnd[16];
+    if (psa_generate_random(rnd, sizeof rnd) != PSA_SUCCESS) return WTLS_ERR_STATE;
     memset(mp, 0, sizeof *mp);
     mp->parts = parts;
     mp->n_parts = n_parts;
-    static const char k_boundary[] = "----wiitlsFormBoundary7f3a9c2e";
-    memcpy(mp->boundary, k_boundary, sizeof k_boundary);
-    snprintf(mp->ct_header, sizeof mp->ct_header, "multipart/form-data; boundary=%s", k_boundary);
+    static const char hex[] = "0123456789abcdef";
+    memcpy(mp->boundary, "wiitls-", 7);
+    for (size_t i = 0; i < sizeof rnd; i++) {
+        mp->boundary[7 + 2 * i] = hex[rnd[i] >> 4];
+        mp->boundary[8 + 2 * i] = hex[rnd[i] & 15];
+    }
+    mp->boundary[7 + 2 * sizeof rnd] = '\0';
+    snprintf(mp->ct_header, sizeof mp->ct_header, "multipart/form-data; boundary=%s", mp->boundary);
     mp->phase = n_parts ? MP_PART_HDR : MP_EPILOGUE;
     return WTLS_OK;
 }
