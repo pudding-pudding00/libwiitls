@@ -672,7 +672,7 @@ static int decode_block(wtls_hpack_ctx *ctx, const uint8_t *block, size_t block_
         if (st == WTLS_OK && !valid_resp_value(val, val_len)) st = WTLS_ERR_HTTP;
         if (st == WTLS_OK) {
             if (lenient) {
-                if (!(name_len > 0 && name[0] == ':') && n_fields < WTLS_HTTP_MAX_FIELDS) n_fields++; /* decoded, not kept */
+                /* decoded for the table, not kept: no field (offs[] stays unset and the arena empty) */
             } else if (name_len > 0 && name[0] == ':') {
                 if (trailers || saw_regular || strcmp(name, ":status") != 0 || status != -1) {
                     st = WTLS_ERR_HTTP;
