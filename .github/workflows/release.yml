@@ -90,7 +90,7 @@ jobs:
           name: libwiitls-${{ needs.package.outputs.version }}-wii
           path: dist
       - name: Attest build provenance of the package
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
             dist/libwiitls-${{ needs.package.outputs.version }}-wii.zip
