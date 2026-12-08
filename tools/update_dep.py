@@ -28,7 +28,10 @@ DEPS = {
         "allowed": VERSION,
         "url": "https://github.com/madler/zlib/releases/download/"
                "v{v}/zlib-{v}.tar.gz",
-        "pins": [("README.md", r"(\[zlib\]\(https://zlib\.net/\) )(%s)(?= inflate)" % VERSION)],
+        "pins": [
+            ("CMakeLists.txt", r"(https://zlib\.net/fossils/zlib-)(%s)(?=\.tar\.gz)" % VERSION),
+            ("README.md", r"(\[zlib\]\(https://zlib\.net/\) )(%s)(?= inflate)" % VERSION),
+        ],
     },
 }
 
@@ -50,7 +53,7 @@ def read(root, name):
 def url_pattern(dep):
     """Regex for the dependency's URL line and the URL_HASH line below it."""
     url = re.escape(DEPS[dep]["url"]).replace(re.escape("{v}"), "(%s)" % VERSION)
-    return r"(URL )%s(\s+URL_HASH SHA256=)[0-9a-f]{64}" % url
+    return r"(URL )%s((?:\s+https?://\S+)*\s+URL_HASH SHA256=)[0-9a-f]{64}" % url
 
 
 def current(root, dep):

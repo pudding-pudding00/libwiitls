@@ -34,7 +34,7 @@ def project_version(cmake):
 def fetched(cmake):
     """{name: (url, sha256)} for every FetchContent_Declare with URL + URL_HASH."""
     out = {}
-    for m in re.finditer(r"FetchContent_Declare\((\w+)\s+URL\s+(\S+)\s+URL_HASH SHA256=([0-9a-f]{64})", cmake):
+    for m in re.finditer(r"FetchContent_Declare\((\w+)\s+URL\s+(\S+)(?:\s+https?://\S+)*\s+URL_HASH SHA256=([0-9a-f]{64})", cmake):
         out[m.group(1)] = (m.group(2), m.group(3))
     return out
 
